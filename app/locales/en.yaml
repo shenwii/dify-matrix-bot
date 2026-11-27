@@ -1,0 +1,61 @@
+# English locale (default / fallback).
+# Placeholders use Python str.format syntax, e.g. {sender_name}.
+
+chat:
+  default_query_when_only_mentioned: "Hello"
+  fallback_bot_display_name: "AI Assistant"
+  conversation_reset_confirmation: "Your conversation context has been reset."
+  empty_ai_response: "(The AI returned no content.)"
+  request_processing_error: "An error occurred while processing your request: `{error}`"
+
+voice:
+  transcription_reply_title: "🎙️ Voice transcription (from {sender_name})"
+  history_entry_prefix: "[Voice message transcript]"
+  transcription_failed: "⚠️ Failed to transcribe the voice message from {sender_name}: `{error}`"
+  transcription_empty: "⚠️ No speech was recognized in the voice message from {sender_name}."
+  file_too_large: "⚠️ The voice message from {sender_name} is too large to transcribe ({size_mb} MB > {limit_mb} MB)."
+
+scheduler:
+  task_type_one_time: "One-time task"
+  task_type_recurring: "Recurring task"
+  trigger_prompt: |-
+    [Scheduled task triggered]
+    Task ID: {task_uuid}
+    Task title: {task_title}
+    Task type: {task_type}
+    Task content:
+    {task_content}
+
+    Execute the scheduled task above directly and return the final result. Do not call the scheduled task creation tool again.
+  result_message_title: "**[Scheduled Task] {task_title}**"
+  empty_result_placeholder: "(The AI returned no text content.)"
+  failure_message: |-
+    **[Scheduled Task Failed] {task_title}**
+
+    Execution error: `{error}`
+
+mcp:
+  create_scheduled_task_description: |-
+    Create a scheduled task (the UUID is generated automatically).
+
+    Parameters:
+    - title: Short task title, e.g. "Daily digest".
+    - cron: Standard 5-field cron expression (minute hour day month weekday), e.g. "0 9 * * *" runs every day at 09:00. Times are interpreted in the server timezone ({timezone}).
+    - content: The instruction the AI should execute when the task fires.
+    - is_one_time: true = run once, then delete automatically; false = repeat on the cron schedule.
+    - user_id: Optional. Matrix user ID of the target user, e.g. "@alice:example.org". Copy it exactly from the conversation context; never invent one.
+    - room_id: Optional. Matrix room ID where the result is posted. Copy it exactly from the conversation context; never invent one. Two formats are valid: "!opaque:example.org" (room versions 1-11) and "!opaque" without a server suffix (room version 12+). Room aliases such as "#name:example.org" and room display names are NOT accepted.
+
+    Delivery rules:
+    - room_id empty and user_id empty: run silently (no Matrix message is sent).
+    - room_id empty and user_id set: send the result to user_id as a direct message.
+    - room_id set and user_id empty: post to the room without mentioning anyone.
+    - room_id set and user_id set: post to the room and @mention user_id.
+  list_scheduled_tasks_description: "List all scheduled tasks with their next run time."
+  delete_scheduled_task_description: |-
+    Delete a scheduled task by its UUID.
+
+    Parameters:
+    - task_uuid: UUID of the scheduled task (as returned by create_scheduled_task or list_scheduled_tasks).
+  task_not_found_message: "No scheduled task found with UUID {task_uuid}."
+  task_deleted_message: "Scheduled task {task_uuid} has been deleted."

@@ -23,7 +23,9 @@
 
 2. **Matrix AI 聊天机器人（`matrix-nio`）**
    - **端到端加密（E2EE）支持**：内置 `matrix-nio[e2e]`（`vodozemac`），开箱支持加密群聊与加密私聊；密钥持久化保存在 `MATRIX_STORE_PATH`，登录会话保存在 SQLite 中，容器重启不丢密钥。
-   - **私聊与群组支持**：支持收到邀请后自动进群（`MATRIX_AUTO_JOIN=true`）；私聊直接回复，群组中通过 `@提及` 或可选前缀 `MATRIX_COMMAND_PREFIX` 触发回复。
+   - **私聊与群组支持**：支持收到邀请后自动进群（`MATRIX_AUTO_JOIN=true`）；私聊直接回复，群组中通过 `@提及`、可选前缀 `MATRIX_COMMAND_PREFIX` 或多唤醒词 `MATRIX_WAKE_WORDS` 触发回复。
+   - **语音转文字 STT（可选）**：接入 OpenAI 兼容 `/audio/transcriptions` 接口（`STT_ENABLED=true`），收到语音后自动转写并带标题回复，同时以语音转写标识写入 `$history`；若转写内容命中唤醒词也会自动唤醒机器人。
+   - **多语言 YAML 词条（`app/locales/`）**：通过 `LANG` 环境变量控制（支持 `en`、`zh`、`ja`，默认英文兜底）。
    - **按人隔离上下文**：以 `(room_id, user_id)` 维度独立维护 Dify `conversation_id`（发送 `/reset` 或 `/clear` 可重置个人会话上下文）。
    - **输入中状态保持**：AI 后台处理期间每 `MATRIX_TYPING_INTERVAL_SECONDS`（默认 `15s`）自动续期 Matrix `typing` 状态，直到回复完成。
    - **模板化 `DIFY_INPUTS` 与 `$history`**：完全由你在配置中控制传给 Dify `inputs` 的字段，以及是否传入、如何传入最近群聊记录（`$history`）。
@@ -114,6 +116,16 @@ DIFY_SCHEDULER_INPUTS={"user_id":"$user_id","room_id":"$room_id"}
 | `MATRIX_TRUST_ALL_DEVICES` | 否 | `true` | 是否自动信任群成员设备，避免未验证设备拦截加密发送 |
 | `MATRIX_GROUP_CONTEXT_LIMIT` | 否 | `10` | `$history` 保留并提取的最近群聊消息条数 |
 | `MATRIX_COMMAND_PREFIX` | 否 | - | 群聊中可选的触发命令前缀 |
+| `MATRIX_WAKE_WORDS` | 否 | - | 逗号分隔的群聊唤醒词（文本和语音转写后均生效） |
+| `STT_ENABLED` | 否 | `false` | 是否开启语音转文字（OpenAI 兼容接口） |
+| `STT_BASE_URL` | 否 | `https://api.openai.com/v1` | OpenAI 兼容 STT 服务基础地址 |
+| `STT_API_KEY` | 否 | - | STT 服务 API Key（本地模型可留空） |
+| `STT_MODEL` | 否 | `whisper-1` | STT 模型名称 |
+| `STT_LANGUAGE` | 否 | - | 可选语言提示（如 `zh`、`ja`、`en`，留空自动识别） |
+| `STT_TIMEOUT_SECONDS` | 否 | `60` | STT 请求超时时间（秒） |
+| `STT_VOICE_ONLY` | 否 | `true` | 为 `true` 时仅转写语音消息，为 `false` 时转写所有音频文件 |
+| `STT_MAX_FILE_MB` | 否 | `25` | 允许转写的最大音频文件大小（MB） |
+| `LANG` | 否 | `en` | 机器人与 MCP 提示词语言（`en` / `zh` / `ja`，默认英文兜底） |
 | `MATRIX_TYPING_INTERVAL_SECONDS` | 否 | `15` | `typing` 状态续期心跳间隔（秒） |
 | `MATRIX_TYPING_TIMEOUT_MS` | 否 | `30000` | 发送给 Matrix 服务器的 typing 超时时间（毫秒） |
 | `DIFY_BASE_URL` | 否 | `https://api.dify.ai/v1` | Dify API 基础地址 |

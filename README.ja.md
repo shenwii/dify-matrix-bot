@@ -23,7 +23,9 @@
 
 2. **Matrix AI ボット（`matrix-nio`）**
    - **E2EE（エンドツーエンド暗号化）対応**：`matrix-nio[e2e]`（`vodozemac`）により暗号化ルーム・暗号化 DM に標準対応。暗号鍵は `MATRIX_STORE_PATH` に、ログインセッションは SQLite に永続化され、再起動後も維持されます。
-   - **DM・グループ対応**：招待時に自動参加（`MATRIX_AUTO_JOIN=true`）。DM では直接応答し、グループでは `@メンション` または `MATRIX_COMMAND_PREFIX` で応答します。
+   - **DM・グループ対応**：招待時に自動参加（`MATRIX_AUTO_JOIN=true`）。DM では直接応答し、グループでは `@メンション`、`MATRIX_COMMAND_PREFIX`、または複数ウェイクワード `MATRIX_WAKE_WORDS` で応答します。
+   - **音声文字起こし STT（任意）**：OpenAI 互換 `/audio/transcriptions`（`STT_ENABLED=true`）に対応。音声メッセージを受信すると即座に文字起こし結果をタイトル付きで返信し、`$history` にも音声文字起こしプレフィックス付きで記録します。文字起こし結果にウェイクワードが含まれる場合も自動で応答を起動します。
+   - **多言語 YAML ロケール（`app/locales/`）**：`LANG` 環境変数で切り替え可能（`en` / `zh` / `ja`、デフォルトは英語）。
    - **ユーザーごとの会話分離**：`(room_id, user_id)` 単位で Dify の `conversation_id` を独立管理します（`/reset` または `/clear` で自分の会話履歴をリセット可能）。
    - **入力中（Typing）ステータス維持**：AI が処理中の間、`MATRIX_TYPING_INTERVAL_SECONDS`（デフォルト `15秒`）ごとに Matrix の `typing` 通知を自動延長します。
    - **テンプレートベースの `DIFY_INPUTS` と `$history`**：Dify の `inputs` に渡すフィールドや、直近のグループ会話履歴（`$history`）を渡すかどうか・形式を自由に制御できます。
@@ -114,6 +116,16 @@ Dify の MCP 設定で SSE サーバーを追加します：
 | `MATRIX_TRUST_ALL_DEVICES` | いいえ | `true` | 暗号化送信時にルームメンバーのデバイスを自動信頼するか |
 | `MATRIX_GROUP_CONTEXT_LIMIT` | いいえ | `10` | `$history` に含めるグループ直近メッセージ件数 |
 | `MATRIX_COMMAND_PREFIX` | いいえ | - | グループで応答トリガーに使う任意のコマンドプレフィックス |
+| `MATRIX_WAKE_WORDS` | いいえ | - | カンマ区切りのウェイクワード（テキストと音声文字起こし結果の両方で有効） |
+| `STT_ENABLED` | いいえ | `false` | 音声メッセージの STT（OpenAI 互換）を有効にするか |
+| `STT_BASE_URL` | いいえ | `https://api.openai.com/v1` | OpenAI 互換 STT API のベース URL |
+| `STT_API_KEY` | いいえ | - | STT API キー（ローカルサーバーでは空可） |
+| `STT_MODEL` | いいえ | `whisper-1` | STT モデル名 |
+| `STT_LANGUAGE` | いいえ | - | 任意の言語ヒント（例：`zh`、`ja`、`en`） |
+| `STT_TIMEOUT_SECONDS` | いいえ | `60` | STT リクエストのタイムアウト（秒） |
+| `STT_VOICE_ONLY` | いいえ | `true` | `true` の場合はボイスメッセージのみ、`false` で全音声ファイルを文字起こし |
+| `STT_MAX_FILE_MB` | いいえ | `25` | 文字起こし対象の最大ファイルサイズ（MB） |
+| `LANG` | いいえ | `en` | ボットと MCP プロンプトの言語（`en` / `zh` / `ja`、フォールバックは `en`） |
 | `MATRIX_TYPING_INTERVAL_SECONDS` | いいえ | `15` | Typing 通知の更新間隔（秒） |
 | `MATRIX_TYPING_TIMEOUT_MS` | いいえ | `30000` | Matrix サーバーへ送る Typing タイムアウト（ミリ秒） |
 | `DIFY_BASE_URL` | いいえ | `https://api.dify.ai/v1` | Dify API ベース URL |

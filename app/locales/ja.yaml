@@ -1,0 +1,61 @@
+# 日本語ロケールファイル。
+# プレースホルダーは Python の str.format 構文を使用します（例：{sender_name}）。
+
+chat:
+  default_query_when_only_mentioned: "こんにちは"
+  fallback_bot_display_name: "AI アシスタント"
+  conversation_reset_confirmation: "あなたの会話コンテキストをリセットしました。"
+  empty_ai_response: "（AI から応答がありませんでした）"
+  request_processing_error: "リクエストの処理中にエラーが発生しました：`{error}`"
+
+voice:
+  transcription_reply_title: "🎙️ 音声の文字起こし（{sender_name} さんより）"
+  history_entry_prefix: "[音声メッセージの文字起こし]"
+  transcription_failed: "⚠️ {sender_name} さんの音声メッセージの文字起こしに失敗しました：`{error}`"
+  transcription_empty: "⚠️ {sender_name} さんの音声メッセージから音声を認識できませんでした。"
+  file_too_large: "⚠️ {sender_name} さんの音声メッセージはサイズが大きすぎるため文字起こしできません（{size_mb} MB > {limit_mb} MB）。"
+
+scheduler:
+  task_type_one_time: "単発タスク"
+  task_type_recurring: "定期タスク"
+  trigger_prompt: |-
+    [スケジュールタスク実行]
+    タスクID: {task_uuid}
+    タスク名: {task_title}
+    タスク種別: {task_type}
+    タスク内容:
+    {task_content}
+
+    上記のスケジュールタスクを直接実行し、最終結果を返してください。スケジュールタスク作成ツールを再度呼び出す必要はありません。
+  result_message_title: "**[スケジュールタスク] {task_title}**"
+  empty_result_placeholder: "（AI からテキストの応答がありませんでした）"
+  failure_message: |-
+    **[スケジュールタスク失敗] {task_title}**
+
+    実行エラー：`{error}`
+
+mcp:
+  create_scheduled_task_description: |-
+    スケジュールタスクを作成します（UUID は自動生成されます）。
+
+    パラメーター：
+    - title：タスク名。例："毎朝のダイジェスト"。
+    - cron：標準の 5 フィールド Cron 式（分 時 日 月 曜日）。例："0 9 * * *" は毎日 09:00 に実行。時刻はサーバーのタイムゾーン（{timezone}）で解釈されます。
+    - content：タスク実行時に AI が実行する具体的な指示内容。
+    - is_one_time：true の場合は 1 回実行後に自動削除、false の場合は Cron スケジュールに従って繰り返し実行。
+    - user_id：任意。対象ユーザーの Matrix ID（例："@alice:example.org"）。会話コンテキストからそのままコピーし、絶対に推測で作らないでください。
+    - room_id：任意。結果を投稿する Matrix ルーム ID。会話コンテキストからそのままコピーし、絶対に推測で作らないでください。有効な形式は "!opaque:example.org"（ルームバージョン 1〜11）と、サーバー部分を含まない "!opaque"（ルームバージョン 12 以降）の 2 種類です。"#name:example.org" のようなルームエイリアスやルームの表示名は受け付けません。
+
+    配信ルール：
+    - room_id が空かつ user_id が空：サイレント実行（Matrix へメッセージを送信しません）。
+    - room_id が空かつ user_id あり：user_id へ DM で送信。
+    - room_id ありかつ user_id が空：ルームへメンションなしで投稿。
+    - room_id ありかつ user_id あり：ルームへ user_id を @メンションして投稿。
+  list_scheduled_tasks_description: "登録済みのすべてのスケジュールタスクと次回実行時刻を取得します。"
+  delete_scheduled_task_description: |-
+    UUID を指定してスケジュールタスクを削除します。
+
+    パラメーター：
+    - task_uuid：スケジュールタスクの UUID（create_scheduled_task または list_scheduled_tasks の戻り値）。
+  task_not_found_message: "UUID {task_uuid} のスケジュールタスクが見つかりません。"
+  task_deleted_message: "スケジュールタスク {task_uuid} を削除しました。"

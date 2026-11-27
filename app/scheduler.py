@@ -19,6 +19,7 @@ from app.dify_client import (
     render_dify_inputs,
     validate_target_format,
 )
+from app.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -37,22 +38,23 @@ class MatrixSender(Protocol):
 
 def build_scheduled_prompt(task: ScheduledTaskRecord) -> str:
     """Build the prompt sent to Dify when a scheduled task triggers."""
-    task_kind = "一次性任务" if task.is_one_time else "周期性任务"
-    return (
-        "[定时任务触发]\n"
-        f"任务ID: {task.uuid}\n"
-        f"任务标题: {task.title}\n"
-        f"任务类型: {task_kind}\n"
-        "任务内容:\n"
-        f"{task.content}\n\n"
-        "请直接执行上述定时任务并返回最终结果，无需再次调用创建定时任务工具。"
+    task_type = t(
+        "scheduler.task_type_one_time" if task.is_one_time else "scheduler.task_type_recurring"
+    )
+    return t(
+        "scheduler.trigger_prompt",
+        task_uuid=task.uuid,
+        task_title=task.title,
+        task_type=task_type,
+        task_content=task.content,
     )
 
 
 def format_scheduled_result(task: ScheduledTaskRecord, answer: str) -> str:
     """Format Dify's response before pushing it to the target Matrix room."""
-    body = answer.strip() or "（AI 未返回文本内容）"
-    return f"**[定时任务] {task.title}**\n\n{body}"
+    body = answer.strip() or t("scheduler.empty_result_placeholder")
+    title = t("scheduler.result_message_title", task_title=task.title)
+    return f"{title}\n\n{body}"
 
 
 class TaskScheduler:
@@ -242,7 +244,7 @@ class TaskScheduler:
                     await self._matrix_sender.deliver_task_result(
                         room_id=task.room_id,
                         user_id=task.user_id,
-                        text=f"**[定时任务失败] {task.title}**\n\n执行出错: `{exc}`",
+                        text=t("scheduler.failure_message", task_title=task.title, error=exc),
                     )
                 except Exception:
                     logger.exception(

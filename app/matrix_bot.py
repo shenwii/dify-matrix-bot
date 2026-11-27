@@ -10,8 +10,9 @@ import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator, Iterable
+from typing import AsyncIterator, Iterable, Sequence
 
+import httpx
 import markdown as md_lib
 from nio import (
     AsyncClient,
@@ -20,6 +21,8 @@ from nio import (
     LoginResponse,
     MatrixRoom,
     MegolmEvent,
+    RoomEncryptedAudio,
+    RoomMessageAudio,
     RoomMessageText,
     RoomPreset,
     RoomSendResponse,
@@ -39,8 +42,42 @@ from app.dify_client import (
     render_dify_inputs,
     validate_target_format,
 )
+from app.i18n import t
+from app.stt_client import SttClient, guess_audio_filename
 
 logger = logging.getLogger(__name__)
+
+_LATIN_WAKE_WORD_RE = re.compile(r"^[A-Za-z0-9_ .'\-]+$")
+_TRIGGER_SEPARATORS = r"[\s:,，：、!！?？。.~～]*"
+
+
+def _wake_word_pattern(word: str) -> str:
+    """Regex for a wake word: whole-word match for Latin words, plain substring for CJK and others."""
+    escaped = re.escape(word.strip())
+    if _LATIN_WAKE_WORD_RE.match(word.strip()):
+        return rf"(?<![A-Za-z0-9_]){escaped}(?![A-Za-z0-9_])"
+    return escaped
+
+
+def match_wake_word(body: str, wake_words: Sequence[str]) -> str | None:
+    """Return the first configured wake word found in body (case-insensitive), or None."""
+    for word in wake_words:
+        if word and word.strip() and re.search(_wake_word_pattern(word), body, re.IGNORECASE):
+            return word
+    return None
+
+
+def strip_leading_wake_word(body: str, wake_words: Sequence[str]) -> str:
+    """Remove a wake word (plus trailing punctuation) when it starts the message, e.g. '小助手，查天气' -> '查天气'."""
+    text = body.strip()
+    for word in wake_words:
+        if not word or not word.strip():
+            continue
+        pattern = rf"^{_TRIGGER_SEPARATORS}{_wake_word_pattern(word)}{_TRIGGER_SEPARATORS}"
+        new_text = re.sub(pattern, "", text, count=1, flags=re.IGNORECASE).strip()
+        if new_text != text:
+            return new_text
+    return text
 
 
 def is_bot_mentioned(
@@ -50,8 +87,9 @@ def is_bot_mentioned(
     bot_user_id: str,
     bot_display_name: str | None = None,
     command_prefix: str = "",
+    wake_words: Sequence[str] = (),
 ) -> bool:
-    """Return True if a group message explicitly mentions the bot or uses the command prefix."""
+    """Return True if a group message mentions the bot, uses the command prefix, or contains a wake word."""
     content = source.get("content") or {}
     mentions = content.get("m.mentions") or {}
     mentioned_ids = mentions.get("user_ids") or []
@@ -80,6 +118,9 @@ def is_bot_mentioned(
         ):
             return True
 
+    if match_wake_word(body, wake_words):
+        return True
+
     return False
 
 
@@ -88,11 +129,14 @@ def strip_bot_mention(
     bot_user_id: str,
     bot_display_name: str | None = None,
     command_prefix: str = "",
+    wake_words: Sequence[str] = (),
 ) -> str:
-    """Remove bot mention tokens or command prefix from the message body."""
+    """Remove bot mention tokens, command prefix, or a leading wake word from the message body."""
     text = body.strip()
     if command_prefix and text.startswith(command_prefix):
         text = text[len(command_prefix) :].strip()
+
+    text = strip_leading_wake_word(text, wake_words)
 
     localpart = extract_localpart(bot_user_id)
     candidates = [bot_user_id]
@@ -141,8 +185,26 @@ def build_matrix_message_content(
     mention_user_id: str | None = None,
     mention_label: str | None = None,
     mention_fallback_name: str | None = None,
+    reply_to_event_id: str | None = None,
 ) -> dict:
-    """Build Matrix m.room.message content payload with optional @mention."""
+    """Build Matrix m.room.message content payload with optional @mention and reply relation."""
+    content = _build_message_body(
+        text=text,
+        mention_user_id=mention_user_id,
+        mention_label=mention_label,
+        mention_fallback_name=mention_fallback_name,
+    )
+    if reply_to_event_id:
+        content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to_event_id}}
+    return content
+
+
+def _build_message_body(
+    text: str,
+    mention_user_id: str | None = None,
+    mention_label: str | None = None,
+    mention_fallback_name: str | None = None,
+) -> dict:
     if mention_user_id:
         label = mention_label or extract_localpart(mention_user_id)
         body = f"@{label}\n\n{text}"
@@ -181,10 +243,12 @@ class MatrixBot:
         settings: Settings,
         db: Database,
         dify_client: DifyClient,
+        stt_client: SttClient | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
         self._dify = dify_client
+        self._stt = stt_client
 
         store_path: str | None = None
         if settings.matrix_e2ee_enabled:
@@ -241,6 +305,11 @@ class MatrixBot:
 
         self._client.add_event_callback(self._on_invite, InviteMemberEvent)
         self._client.add_event_callback(self._on_message, RoomMessageText)
+        if self._stt is not None:
+            self._client.add_event_callback(
+                self._on_audio, (RoomMessageAudio, RoomEncryptedAudio)
+            )
+            logger.info("Speech-to-text enabled for incoming voice messages")
 
         self._connected = True
         self._stop_event.clear()
@@ -410,29 +479,52 @@ class MatrixBot:
         if not body:
             return
 
+        self._process_incoming_text(
+            room=room,
+            event_id=event.event_id,
+            sender_id=event.sender,
+            body=body,
+            formatted_body=getattr(event, "formatted_body", None),
+            source=event.source,
+            timestamp_ms=int(event.server_timestamp or time.time() * 1000),
+        )
+
+    def _process_incoming_text(
+        self,
+        room: MatrixRoom,
+        event_id: str,
+        sender_id: str,
+        body: str,
+        formatted_body: str | None,
+        source: dict,
+        timestamp_ms: int,
+        history_body: str | None = None,
+    ) -> None:
+        """Record group history, decide whether the bot is triggered, and dispatch to Dify."""
         is_group = room.member_count > 2
-        sender_name = room.user_name(event.sender) or event.sender
+        sender_name = room.user_name(sender_id) or sender_id
 
         if is_group:
             retain_limit = max(self._settings.matrix_group_context_limit * 5, 100)
             self._db.add_room_message(
                 room_id=room.room_id,
-                event_id=event.event_id,
-                sender_id=event.sender,
+                event_id=event_id,
+                sender_id=sender_id,
                 sender_name=sender_name,
-                body=body,
-                timestamp_ms=int(event.server_timestamp or time.time() * 1000),
+                body=history_body or body,
+                timestamp_ms=timestamp_ms,
                 retain_limit=retain_limit,
             )
 
             bot_display_name = room.user_name(self._client.user_id)
             if not is_bot_mentioned(
                 body=body,
-                formatted_body=getattr(event, "formatted_body", None),
-                source=event.source,
+                formatted_body=formatted_body,
+                source=source,
                 bot_user_id=self._client.user_id,
                 bot_display_name=bot_display_name,
                 command_prefix=self._settings.matrix_command_prefix,
+                wake_words=self._settings.matrix_wake_words,
             ):
                 return
 
@@ -441,27 +533,166 @@ class MatrixBot:
                 bot_user_id=self._client.user_id,
                 bot_display_name=bot_display_name,
                 command_prefix=self._settings.matrix_command_prefix,
+                wake_words=self._settings.matrix_wake_words,
             )
             if not user_query:
-                user_query = "你好"
+                user_query = t("chat.default_query_when_only_mentioned")
         else:
             user_query = body
 
         room_name = getattr(room, "display_name", None) or getattr(room, "name", None) or room.room_id
-        task = asyncio.create_task(
+        self._spawn(
             self._handle_chat_message(
                 room_id=room.room_id,
                 room_name=room_name,
-                event_id=event.event_id,
-                sender_id=event.sender,
+                event_id=event_id,
+                sender_id=sender_id,
                 sender_name=sender_name,
                 user_query=user_query,
                 is_group=is_group,
-                bot_display_name=room.user_name(self._client.user_id) or "AI助手",
+                bot_display_name=room.user_name(self._client.user_id)
+                or t("chat.fallback_bot_display_name"),
             )
         )
+
+    def _spawn(self, coro) -> None:
+        task = asyncio.create_task(coro)
         self._inflight_tasks.add(task)
         task.add_done_callback(self._inflight_tasks.discard)
+
+    # ------------------------------------------------------------------
+    # Voice messages (speech-to-text)
+    # ------------------------------------------------------------------
+
+    async def _on_audio(self, room: MatrixRoom, event) -> None:
+        if self._stt is None or event.sender == self._client.user_id:
+            return
+        if event.server_timestamp and event.server_timestamp < self._start_ts_ms:
+            return
+        content = (event.source or {}).get("content") or {}
+        if self._settings.stt_voice_only and "org.matrix.msc3245.voice" not in content:
+            return
+        self._spawn(self._handle_voice_message(room, event))
+
+    async def _download_media(self, mxc_url: str) -> bytes:
+        """Download media via matrix-nio, falling back to the authenticated media endpoint (Matrix v1.11)."""
+        try:
+            resp = await self._client.download(mxc=mxc_url)
+            body = getattr(resp, "body", None)
+            if isinstance(body, (bytes, bytearray)) and body:
+                return bytes(body)
+            logger.debug("nio download of %s returned %s; trying authenticated media", mxc_url, resp)
+        except Exception:
+            logger.debug("nio download of %s failed; trying authenticated media", mxc_url, exc_info=True)
+
+        match = re.match(r"^mxc://([^/]+)/([^/?#]+)", mxc_url or "")
+        if not match:
+            raise RuntimeError(f"Invalid media URL: {mxc_url!r}")
+        server_name, media_id = match.groups()
+        url = (
+            f"{self._settings.matrix_homeserver}/_matrix/client/v1/media/download/"
+            f"{server_name}/{media_id}"
+        )
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as http:
+            resp = await http.get(
+                url, headers={"Authorization": f"Bearer {self._client.access_token}"}
+            )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Media download failed ({resp.status_code}) for {mxc_url}")
+        return resp.content
+
+    async def _fetch_audio_bytes(self, event) -> bytes:
+        data = await self._download_media(getattr(event, "url", "") or "")
+        key = getattr(event, "key", None)
+        if key:  # Encrypted attachment (RoomEncryptedAudio)
+            from nio.crypto.attachments import decrypt_attachment
+
+            data = decrypt_attachment(
+                data,
+                key["k"],
+                event.hashes["sha256"],
+                event.iv,
+            )
+        return data
+
+    async def _handle_voice_message(self, room: MatrixRoom, event) -> None:
+        sender_id = event.sender
+        sender_name = room.user_name(sender_id) or sender_id
+        content = (event.source or {}).get("content") or {}
+        info = content.get("info") or {}
+        mimetype = str(info.get("mimetype") or getattr(event, "mimetype", "") or "")
+        limit_mb = self._settings.stt_max_file_mb
+
+        declared_size = info.get("size")
+        if isinstance(declared_size, (int, float)) and declared_size > limit_mb * 1024 * 1024:
+            await self.send_markdown(
+                room.room_id,
+                t(
+                    "voice.file_too_large",
+                    sender_name=sender_name,
+                    size_mb=f"{declared_size / 1024 / 1024:.1f}",
+                    limit_mb=f"{limit_mb:g}",
+                ),
+                reply_to_event_id=event.event_id,
+            )
+            return
+
+        try:
+            async with self._typing_heartbeat(room.room_id):
+                audio = await self._fetch_audio_bytes(event)
+                if len(audio) > limit_mb * 1024 * 1024:
+                    await self.send_markdown(
+                        room.room_id,
+                        t(
+                            "voice.file_too_large",
+                            sender_name=sender_name,
+                            size_mb=f"{len(audio) / 1024 / 1024:.1f}",
+                            limit_mb=f"{limit_mb:g}",
+                        ),
+                        reply_to_event_id=event.event_id,
+                    )
+                    return
+                transcript = await self._stt.transcribe(  # type: ignore[union-attr]
+                    audio,
+                    filename=guess_audio_filename(getattr(event, "body", ""), mimetype),
+                    mimetype=mimetype,
+                )
+        except Exception as exc:
+            logger.exception("Voice transcription failed for %s in %s", event.event_id, room.room_id)
+            await self.send_markdown(
+                room.room_id,
+                t("voice.transcription_failed", sender_name=sender_name, error=exc),
+                reply_to_event_id=event.event_id,
+            )
+            return
+
+        if not transcript:
+            await self.send_markdown(
+                room.room_id,
+                t("voice.transcription_empty", sender_name=sender_name),
+                reply_to_event_id=event.event_id,
+            )
+            return
+
+        title = t("voice.transcription_reply_title", sender_name=sender_name)
+        await self.send_markdown(
+            room.room_id,
+            f"**{title}**\n\n{transcript}",
+            reply_to_event_id=event.event_id,
+        )
+
+        # Store the transcript in history attributed to the original speaker (not the bot),
+        # with an explicit prefix so the AI knows it came from a voice message.
+        self._process_incoming_text(
+            room=room,
+            event_id=event.event_id,
+            sender_id=sender_id,
+            body=transcript,
+            formatted_body=None,
+            source={},
+            timestamp_ms=int(event.server_timestamp or time.time() * 1000),
+            history_body=f"{t('voice.history_entry_prefix')} {transcript}",
+        )
 
     @asynccontextmanager
     async def _typing_heartbeat(self, room_id: str) -> AsyncIterator[None]:
@@ -514,7 +745,7 @@ class MatrixBot:
         async with lock:
             if user_query.strip().lower() in {"/reset", "/clear"}:
                 self._db.clear_conversation_id(room_id, sender_id)
-                await self.send_markdown(room_id, "已重置你当前会话的上下文。")
+                await self.send_markdown(room_id, t("chat.conversation_reset_confirmation"))
                 return
 
             history_text = ""
@@ -577,7 +808,7 @@ class MatrixBot:
                         room_id, sender_id, result.conversation_id
                     )
 
-                reply_text = result.answer or "（AI 未返回内容）"
+                reply_text = result.answer or t("chat.empty_ai_response")
                 sent_event_id = await self.send_markdown(room_id, reply_text)
 
                 if is_group and sent_event_id:
@@ -597,7 +828,7 @@ class MatrixBot:
                 )
                 await self.send_markdown(
                     room_id,
-                    f"处理请求时发生错误：`{exc}`",
+                    t("chat.request_processing_error", error=exc),
                 )
 
     async def send_markdown(
@@ -607,6 +838,7 @@ class MatrixBot:
         mention_user_id: str | None = None,
         mention_label: str | None = None,
         mention_fallback_name: str | None = None,
+        reply_to_event_id: str | None = None,
     ) -> str | None:
         """Send a Markdown-formatted message to a Matrix room and return its event_id."""
         content = build_matrix_message_content(
@@ -614,6 +846,7 @@ class MatrixBot:
             mention_user_id=mention_user_id,
             mention_label=mention_label,
             mention_fallback_name=mention_fallback_name,
+            reply_to_event_id=reply_to_event_id,
         )
         if self._settings.matrix_e2ee_enabled:
             if getattr(self._client, "should_query_keys", False):

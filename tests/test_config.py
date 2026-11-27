@@ -42,6 +42,15 @@ class TestSettings(unittest.TestCase):
             "MATRIX_STORE_PATH": "/tmp/custom_store",
             "MATRIX_TRUST_ALL_DEVICES": "false",
             "MCP_ALLOWED_HOSTS": "dify-matrix-bot:8000, 192.168.1.10:8000",
+            "MATRIX_WAKE_WORDS": "小助手, hey bot，jarvis",
+            "LANG": "ja_JP.UTF-8",
+            "STT_ENABLED": "true",
+            "STT_BASE_URL": "http://whisper:8080/v1/",
+            "STT_API_KEY": "sk-stt",
+            "STT_MODEL": "Systran/faster-whisper-small",
+            "STT_LANGUAGE": "ja",
+            "STT_VOICE_ONLY": "false",
+            "STT_MAX_FILE_MB": "10",
         }
         with patch.dict(os.environ, env, clear=True):
             settings = Settings.from_env()
@@ -52,6 +61,15 @@ class TestSettings(unittest.TestCase):
             settings.mcp_allowed_hosts,
             ("dify-matrix-bot:8000", "192.168.1.10:8000"),
         )
+        self.assertEqual(settings.matrix_wake_words, ("小助手", "hey bot", "jarvis"))
+        self.assertEqual(settings.language, "ja")
+        self.assertTrue(settings.stt_enabled)
+        self.assertEqual(settings.stt_base_url, "http://whisper:8080/v1")
+        self.assertEqual(settings.stt_api_key, "sk-stt")
+        self.assertEqual(settings.stt_model, "Systran/faster-whisper-small")
+        self.assertEqual(settings.stt_language, "ja")
+        self.assertFalse(settings.stt_voice_only)
+        self.assertEqual(settings.stt_max_file_mb, 10.0)
 
     def test_custom_dify_inputs_json(self) -> None:
         env = {

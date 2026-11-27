@@ -18,7 +18,9 @@ def ensure_httpx_stub() -> None:
     if not _is_missing("httpx"):
         return
     httpx_stub = types.ModuleType("httpx")
-    httpx_stub.AsyncClient = type("AsyncClient", (), {})
+    httpx_stub.AsyncClient = type(
+        "AsyncClient", (), {"__init__": lambda self, *args, **kwargs: None}
+    )
     httpx_stub.Timeout = lambda *args, **kwargs: None
     sys.modules["httpx"] = httpx_stub
 
@@ -67,6 +69,8 @@ def ensure_nio_stub() -> None:
         "LoginResponse",
         "MatrixRoom",
         "MegolmEvent",
+        "RoomEncryptedAudio",
+        "RoomMessageAudio",
         "RoomMessageText",
         "RoomSendResponse",
     ]:
@@ -241,8 +245,9 @@ def ensure_mcp_stub() -> None:
             self.transport_security = transport_security
             self.tools: dict[str, object] = {}
 
-        def tool(self):
+        def tool(self, description: str | None = None, **_kwargs):
             def _dec(fn):
+                fn.__mcp_description__ = description
                 self.tools[fn.__name__] = fn
                 return fn
             return _dec

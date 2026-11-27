@@ -15,13 +15,17 @@ ensure_nio_stub()
 
 from app.config import Settings
 from app.database import Database, RoomMessageRecord
+from app.dify_client import DifyChatResult
+from app.i18n import set_language
 from app.matrix_bot import (
     LoginResponse,
     MatrixBot,
     build_matrix_message_content,
     format_room_history,
     is_bot_mentioned,
+    match_wake_word,
     strip_bot_mention,
+    strip_leading_wake_word,
 )
 
 
@@ -365,6 +369,161 @@ class TestMatrixBotHelpers(unittest.TestCase):
             self.assertIsNotNone(saved)
             self.assertEqual(saved.access_token, "fresh_tok")
             self.assertEqual(saved.device_id, "NEW_DEV")
+        db.close()
+
+    def test_wake_words_detection_and_stripping(self) -> None:
+        wake_words = ("小助手", "hey bot")
+        self.assertEqual(match_wake_word("小助手，今天天气怎么样", wake_words), "小助手")
+        self.assertEqual(match_wake_word("Hey Bot, summarize this", wake_words), "hey bot")
+        # Latin whole-word boundary prevents accidental substring matches
+        self.assertIsNone(match_wake_word("they bother me", wake_words))
+
+        self.assertTrue(
+            is_bot_mentioned(
+                body="小助手，帮我定个闹钟",
+                formatted_body=None,
+                source={},
+                bot_user_id="@difybot:example.org",
+                wake_words=wake_words,
+            )
+        )
+        self.assertEqual(
+            strip_leading_wake_word("小助手：查一下日程", wake_words),
+            "查一下日程",
+        )
+        self.assertEqual(
+            strip_bot_mention(
+                body="Hey Bot: what is new?",
+                bot_user_id="@difybot:example.org",
+                wake_words=wake_words,
+            ),
+            "what is new?",
+        )
+
+    def test_voice_message_stt_history_and_wake_word_activation(self) -> None:
+        set_language("zh")
+        self.addCleanup(lambda: set_language("en"))
+
+        db = Database(":memory:")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = Settings(
+                matrix_homeserver="https://matrix.example.org",
+                matrix_user_id="@bot:example.org",
+                matrix_access_token="tok",
+                matrix_password="",
+                matrix_device_id="DEV",
+                matrix_auto_join=True,
+                matrix_group_context_limit=10,
+                matrix_command_prefix="",
+                matrix_typing_interval_seconds=15,
+                matrix_typing_timeout_ms=30000,
+                dify_base_url="https://api.dify.ai/v1",
+                dify_api_key="key",
+                dify_timeout_seconds=60.0,
+                dify_scheduled_user="scheduler",
+                timezone="Asia/Shanghai",
+                database_path=":memory:",
+                host="0.0.0.0",
+                port=8000,
+                log_level="INFO",
+                mcp_auth_token="",
+                matrix_e2ee_enabled=False,
+                matrix_store_path=tmpdir,
+                matrix_trust_all_devices=True,
+                matrix_wake_words=("小助手",),
+                stt_enabled=True,
+                stt_voice_only=True,
+            )
+
+            dify_calls: list[dict] = []
+
+            class _FakeDify:
+                async def chat(self, query: str, user: str, conversation_id=None, inputs=None):
+                    dify_calls.append({"query": query, "user": user, "inputs": inputs})
+                    return DifyChatResult(answer="今天晴天", conversation_id="c1", message_id="m1")
+
+            class _FakeStt:
+                def __init__(self) -> None:
+                    self.next_text = ""
+
+                async def transcribe(self, audio: bytes, filename: str, mimetype: str = "") -> str:
+                    return self.next_text
+
+            stt = _FakeStt()
+            bot = MatrixBot(settings=settings, db=db, dify_client=_FakeDify(), stt_client=stt)  # type: ignore[arg-type]
+            bot._start_ts_ms = 100
+
+            sent_messages: list[dict] = []
+
+            async def _fake_send_markdown(
+                room_id: str,
+                text: str,
+                mention_user_id: str | None = None,
+                mention_label: str | None = None,
+                mention_fallback_name: str | None = None,
+                reply_to_event_id: str | None = None,
+            ):
+                sent_messages.append({"room_id": room_id, "text": text, "reply_to": reply_to_event_id})
+                return f"$bot_{len(sent_messages)}"
+
+            async def _fake_download(mxc_url: str) -> bytes:
+                return b"ogg-bytes"
+
+            async def _fake_typing(room_id: str, typing_state: bool = True, timeout: int = 0):
+                return None
+
+            bot.send_markdown = _fake_send_markdown  # type: ignore[method-assign]
+            bot._download_media = _fake_download  # type: ignore[method-assign]
+            bot._client.room_typing = _fake_typing  # type: ignore[attr-defined]
+
+            fake_group = types.SimpleNamespace(
+                room_id="!group:example.org",
+                display_name="Team",
+                member_count=4,
+                users={
+                    "@alice:example.org": types.SimpleNamespace(display_name="Alice"),
+                    "@bot:example.org": types.SimpleNamespace(display_name="Bot"),
+                },
+                user_name=lambda uid: "Alice" if uid == "@alice:example.org" else "Bot",
+            )
+
+            async def _run() -> None:
+                # 1. Plain voice message without wake word: transcribes + stores in history, does NOT call Dify
+                stt.next_text = "大家下午三点开会"
+                ev1 = types.SimpleNamespace(
+                    event_id="$v1",
+                    sender="@alice:example.org",
+                    server_timestamp=200,
+                    url="mxc://example.org/v1",
+                    body="voice.ogg",
+                    mimetype="audio/ogg",
+                    source={"content": {"org.matrix.msc3245.voice": {}, "info": {"mimetype": "audio/ogg", "size": 100}}},
+                )
+                await bot._handle_voice_message(fake_group, ev1)  # type: ignore[arg-type]
+                self.assertEqual(len(dify_calls), 0)
+                self.assertIn("语音转文字（来自 Alice）", sent_messages[-1]["text"])
+                self.assertEqual(sent_messages[-1]["reply_to"], "$v1")
+
+                # 2. Voice message containing wake word: transcribes AND triggers Dify with stripped query
+                stt.next_text = "小助手，今天天气怎么样"
+                ev2 = types.SimpleNamespace(
+                    event_id="$v2",
+                    sender="@alice:example.org",
+                    server_timestamp=300,
+                    url="mxc://example.org/v2",
+                    body="voice.ogg",
+                    mimetype="audio/ogg",
+                    source={"content": {"org.matrix.msc3245.voice": {}, "info": {"mimetype": "audio/ogg", "size": 100}}},
+                )
+                await bot._handle_voice_message(fake_group, ev2)  # type: ignore[arg-type]
+                await asyncio.gather(*list(bot._inflight_tasks))
+
+                self.assertEqual(len(dify_calls), 1)
+                self.assertEqual(dify_calls[0]["query"], "今天天气怎么样")
+                recent = db.get_recent_room_messages("!group:example.org", limit=10)
+                self.assertTrue(any(m.body == "[语音消息转写] 大家下午三点开会" for m in recent))
+
+            asyncio.run(_run())
         db.close()
 
 

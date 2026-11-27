@@ -7,6 +7,7 @@ from typing import Any, Callable, Sequence
 
 from mcp.server.fastmcp import FastMCP
 
+from app.i18n import t
 from app.scheduler import TaskScheduler
 
 
@@ -42,6 +43,7 @@ def create_mcp_server(
     get_scheduler: Callable[[], TaskScheduler],
     host: str = "0.0.0.0",
     allowed_hosts: Sequence[str] = (),
+    timezone: str = "Asia/Shanghai",
 ) -> FastMCP:
     """Create and configure the FastMCP server with the 3 task management tools."""
     mcp = FastMCP(
@@ -49,7 +51,7 @@ def create_mcp_server(
         **_build_fastmcp_kwargs(host=host, allowed_hosts=allowed_hosts),
     )
 
-    @mcp.tool()
+    @mcp.tool(description=t("mcp.create_scheduled_task_description", timezone=timezone))
     def create_scheduled_task(
         title: str,
         cron: str,
@@ -58,16 +60,6 @@ def create_mcp_server(
         user_id: str = "",
         room_id: str = "",
     ) -> dict:
-        """新增一个定时任务（自动生成 UUID）。
-
-        Args:
-            title: 定时任务标题，例如 "每日早报"。
-            cron: 标准 5 位 Cron 表达式（分 时 日 月 周），例如 "0 9 * * *" 表示每天 09:00。
-            content: 定时任务触发时需要 AI 执行的具体指令或内容。
-            is_one_time: 是否为一次性任务。为 True 时触发一次后自动删除；为 False 时按 Cron 周期执行。
-            user_id: 可选，触发任务的目标用户 Matrix ID（如 "@alice:example.org"，通常由 Dify 上下文传入；与 room_id 同时为空时不发送任何通知；群聊有 room_id 时用于 @ 该用户；无 room_id 时私信该用户）。
-            room_id: 可选，任务结果推送的 Matrix 房间 ID（为空且 user_id 非空时将私信给 user_id）。
-        """
         scheduler = get_scheduler()
         task = scheduler.create_task(
             title=title,
@@ -82,9 +74,8 @@ def create_mcp_server(
             "task": task,
         }
 
-    @mcp.tool()
+    @mcp.tool(description=t("mcp.list_scheduled_tasks_description"))
     def list_scheduled_tasks() -> dict:
-        """查询当前所有的定时任务列表。"""
         scheduler = get_scheduler()
         tasks = scheduler.list_tasks()
         return {
@@ -92,25 +83,20 @@ def create_mcp_server(
             "tasks": tasks,
         }
 
-    @mcp.tool()
+    @mcp.tool(description=t("mcp.delete_scheduled_task_description"))
     def delete_scheduled_task(task_uuid: str) -> dict:
-        """根据任务 UUID 删除指定的定时任务。
-
-        Args:
-            task_uuid: 定时任务的 UUID 字符串。
-        """
         scheduler = get_scheduler()
         deleted = scheduler.delete_task(task_uuid)
         if not deleted:
             return {
                 "status": "not_found",
                 "uuid": task_uuid,
-                "message": f"未找到 UUID 为 {task_uuid} 的定时任务。",
+                "message": t("mcp.task_not_found_message", task_uuid=task_uuid),
             }
         return {
             "status": "deleted",
             "uuid": task_uuid,
-            "message": f"已删除定时任务 {task_uuid}。",
+            "message": t("mcp.task_deleted_message", task_uuid=task_uuid),
         }
 
     return mcp

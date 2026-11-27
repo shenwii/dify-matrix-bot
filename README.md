@@ -23,7 +23,9 @@ A lightweight, single-container service built with `matrix-nio`, `FastAPI`, `APS
 
 2. **Matrix AI Bot (`matrix-nio`)**
    - **End-to-End Encryption (E2EE)**: Supports encrypted rooms and encrypted DMs out of the box via `matrix-nio[e2e]` (`vodozemac`), persisting cryptographic keys in `MATRIX_STORE_PATH` and login sessions in SQLite across container restarts.
-   - **DM & Group Chat Support**: Auto-joins rooms on invite (`MATRIX_AUTO_JOIN=true`). Responds directly in DMs, and responds in groups when `@mentioned` or triggered with `MATRIX_COMMAND_PREFIX`.
+   - **DM & Group Chat Support**: Auto-joins rooms on invite (`MATRIX_AUTO_JOIN=true`). Responds directly in DMs, and responds in groups when `@mentioned`, triggered with `MATRIX_COMMAND_PREFIX`, or matched by `MATRIX_WAKE_WORDS`.
+   - **Voice Message STT (Optional)**: Supports OpenAI-compatible `/audio/transcriptions` (`STT_ENABLED=true`) to transcribe voice messages, reply with a labeled transcript, inject it into `$history` with a voice-transcript prefix, and trigger the bot if a wake word is spoken.
+   - **Multi-language YAML Locales (`app/locales/`)**: Controlled via `LANG` (`en`, `zh`, `ja`, with English fallback).
    - **Per-User Conversation Isolation**: Maintains independent Dify `conversation_id`s per `(room_id, user_id)`. Users can send `/reset` or `/clear` to clear their own context.
    - **Typing Indicator Heartbeat**: Keeps the Matrix "typing..." indicator alive every `MATRIX_TYPING_INTERVAL_SECONDS` (default `15s`) while waiting for slow Dify responses.
    - **Template-Driven `DIFY_INPUTS` & `$history`**: Full control over Dify's `inputs` payload and whether/how recent group chat history (`$history`) is passed.
@@ -114,6 +116,16 @@ Add an MCP Server in Dify with:
 | `MATRIX_TRUST_ALL_DEVICES` | No | `true` | Automatically trust room members' devices for seamless E2EE replies |
 | `MATRIX_GROUP_CONTEXT_LIMIT` | No | `10` | Max recent group messages included in `$history` |
 | `MATRIX_COMMAND_PREFIX` | No | - | Optional command prefix to trigger the bot in groups |
+| `MATRIX_WAKE_WORDS` | No | - | Comma-separated wake words that trigger the bot in groups (and after STT) |
+| `STT_ENABLED` | No | `false` | Enable OpenAI-compatible speech-to-text for incoming voice messages |
+| `STT_BASE_URL` | No | `https://api.openai.com/v1` | OpenAI-compatible STT API base URL |
+| `STT_API_KEY` | No | - | Bearer API key for the STT endpoint |
+| `STT_MODEL` | No | `whisper-1` | STT model name |
+| `STT_LANGUAGE` | No | - | Optional ISO-639-1 language hint (e.g. `zh`, `ja`, `en`) |
+| `STT_TIMEOUT_SECONDS` | No | `60` | STT HTTP request timeout |
+| `STT_VOICE_ONLY` | No | `true` | Only transcribe Matrix voice messages (`org.matrix.msc3245.voice`) |
+| `STT_MAX_FILE_MB` | No | `25` | Max audio file size in MB for STT |
+| `LANG` | No | `en` | Bot & MCP prompt language (`en`, `zh`, `ja`; falls back to `en`) |
 | `MATRIX_TYPING_INTERVAL_SECONDS` | No | `15` | Typing heartbeat refresh interval |
 | `MATRIX_TYPING_TIMEOUT_MS` | No | `30000` | Typing event timeout sent to Matrix server |
 | `DIFY_BASE_URL` | No | `https://api.dify.ai/v1` | Dify API base URL |

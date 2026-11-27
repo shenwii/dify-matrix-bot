@@ -1,0 +1,61 @@
+# 简体中文语言文件。
+# 占位符使用 Python str.format 语法，例如 {sender_name}。
+
+chat:
+  default_query_when_only_mentioned: "你好"
+  fallback_bot_display_name: "AI 助手"
+  conversation_reset_confirmation: "已重置你当前会话的上下文。"
+  empty_ai_response: "（AI 未返回内容）"
+  request_processing_error: "处理请求时发生错误：`{error}`"
+
+voice:
+  transcription_reply_title: "🎙️ 语音转文字（来自 {sender_name}）"
+  history_entry_prefix: "[语音消息转写]"
+  transcription_failed: "⚠️ {sender_name} 的语音消息转写失败：`{error}`"
+  transcription_empty: "⚠️ 未能从 {sender_name} 的语音消息中识别出任何内容。"
+  file_too_large: "⚠️ {sender_name} 的语音消息过大，无法转写（{size_mb} MB > {limit_mb} MB）。"
+
+scheduler:
+  task_type_one_time: "一次性任务"
+  task_type_recurring: "周期性任务"
+  trigger_prompt: |-
+    [定时任务触发]
+    任务ID: {task_uuid}
+    任务标题: {task_title}
+    任务类型: {task_type}
+    任务内容:
+    {task_content}
+
+    请直接执行上述定时任务并返回最终结果，无需再次调用创建定时任务工具。
+  result_message_title: "**[定时任务] {task_title}**"
+  empty_result_placeholder: "（AI 未返回文本内容）"
+  failure_message: |-
+    **[定时任务失败] {task_title}**
+
+    执行出错：`{error}`
+
+mcp:
+  create_scheduled_task_description: |-
+    新增一个定时任务（自动生成 UUID）。
+
+    参数：
+    - title：定时任务标题，例如 "每日早报"。
+    - cron：标准 5 位 Cron 表达式（分 时 日 月 周），例如 "0 9 * * *" 表示每天 09:00。时间按服务器时区（{timezone}）解释。
+    - content：定时任务触发时需要 AI 执行的具体指令或内容。
+    - is_one_time：true 表示触发一次后自动删除；false 表示按 Cron 周期重复执行。
+    - user_id：可选，目标用户的 Matrix ID，例如 "@alice:example.org"。必须从对话上下文中原样复制，禁止编造。
+    - room_id：可选，任务结果推送的 Matrix 房间 ID。必须从对话上下文中原样复制，禁止编造。有效格式有两种："!opaque:example.org"（房间版本 1-11）以及不带服务器后缀的 "!opaque"（房间版本 12 及以上）。不接受 "#name:example.org" 这类房间别名，也不接受房间显示名称。
+
+    投递规则：
+    - room_id 为空且 user_id 为空：静默执行，不发送任何 Matrix 消息。
+    - room_id 为空且 user_id 非空：以私信方式发送给 user_id。
+    - room_id 非空且 user_id 为空：发送到房间，不 @ 任何人。
+    - room_id 非空且 user_id 非空：发送到房间，并 @ user_id。
+  list_scheduled_tasks_description: "查询当前所有的定时任务及其下次执行时间。"
+  delete_scheduled_task_description: |-
+    根据任务 UUID 删除指定的定时任务。
+
+    参数：
+    - task_uuid：定时任务的 UUID（由 create_scheduled_task 或 list_scheduled_tasks 返回）。
+  task_not_found_message: "未找到 UUID 为 {task_uuid} 的定时任务。"
+  task_deleted_message: "已删除定时任务 {task_uuid}。"

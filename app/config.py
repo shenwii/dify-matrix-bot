@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
+
+from app.i18n import resolve_language
 
 
 def _parse_bool(value: str | None, default: bool) -> bool:
@@ -44,6 +47,13 @@ def _parse_json_dict(value: str | None, env_name: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError(f"{env_name} must be a JSON object, got {type(parsed).__name__}")
     return parsed
+
+
+def _parse_list(value: str | None) -> tuple[str, ...]:
+    """Parse a comma-separated list (ASCII ',' or full-width '，'), dropping empty items."""
+    if not value:
+        return ()
+    return tuple(item.strip() for item in re.split(r"[,，]", value) if item.strip())
 
 
 @dataclass(frozen=True)
@@ -87,6 +97,22 @@ class Settings:
     matrix_e2ee_enabled: bool = True
     matrix_store_path: str = "./data/crypto_store"
     matrix_trust_all_devices: bool = True
+
+    # Group wake words (trigger the bot like an @mention)
+    matrix_wake_words: tuple[str, ...] = ()
+
+    # UI / prompt language resolved from LANG (en / zh / ja, English fallback)
+    language: str = "en"
+
+    # Optional OpenAI-compatible speech-to-text service
+    stt_enabled: bool = False
+    stt_base_url: str = "https://api.openai.com/v1"
+    stt_api_key: str = ""
+    stt_model: str = "whisper-1"
+    stt_language: str = ""
+    stt_timeout_seconds: float = 60.0
+    stt_voice_only: bool = True
+    stt_max_file_mb: float = 25.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -145,6 +171,23 @@ class Settings:
                 h.strip()
                 for h in os.getenv("MCP_ALLOWED_HOSTS", "").split(",")
                 if h.strip()
+            ),
+            matrix_wake_words=_parse_list(os.getenv("MATRIX_WAKE_WORDS")),
+            language=resolve_language(os.getenv("LANG")),
+            stt_enabled=_parse_bool(os.getenv("STT_ENABLED"), False),
+            stt_base_url=(
+                os.getenv("STT_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
+                or "https://api.openai.com/v1"
+            ),
+            stt_api_key=os.getenv("STT_API_KEY", "").strip(),
+            stt_model=os.getenv("STT_MODEL", "whisper-1").strip() or "whisper-1",
+            stt_language=os.getenv("STT_LANGUAGE", "").strip(),
+            stt_timeout_seconds=_parse_float(
+                os.getenv("STT_TIMEOUT_SECONDS"), 60.0, minimum=1.0
+            ),
+            stt_voice_only=_parse_bool(os.getenv("STT_VOICE_ONLY"), True),
+            stt_max_file_mb=_parse_float(
+                os.getenv("STT_MAX_FILE_MB"), 25.0, minimum=0.1
             ),
         )
 

@@ -13,9 +13,11 @@ from fastapi.responses import JSONResponse
 from app.config import Settings
 from app.database import Database
 from app.dify_client import DifyClient
+from app.i18n import set_language
 from app.matrix_bot import MatrixBot
 from app.mcp_server import create_mcp_server
 from app.scheduler import TaskScheduler
+from app.stt_client import SttClient
 from app.web import create_web_router
 
 
@@ -26,6 +28,7 @@ class AppContainer:
     settings: Settings
     db: Database | None = None
     dify: DifyClient | None = None
+    stt: SttClient | None = None
     matrix_bot: MatrixBot | None = None
     scheduler: TaskScheduler | None = None
 
@@ -41,6 +44,7 @@ def _configure_logging(level_name: str) -> None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI + MCP SSE application."""
     cfg = settings or Settings.from_env()
+    set_language(cfg.language)
     _configure_logging(cfg.log_level)
     logger = logging.getLogger(__name__)
 
@@ -55,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _get_scheduler,
         host=cfg.host,
         allowed_hosts=cfg.mcp_allowed_hosts,
+        timezone=cfg.timezone,
     )
 
     @asynccontextmanager
@@ -67,7 +72,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             api_key=cfg.dify_api_key,
             timeout_seconds=cfg.dify_timeout_seconds,
         )
-        matrix_bot = MatrixBot(settings=cfg, db=db, dify_client=dify)
+        stt = (
+            SttClient(
+                base_url=cfg.stt_base_url,
+                api_key=cfg.stt_api_key,
+                model=cfg.stt_model,
+                language=cfg.stt_language,
+                timeout_seconds=cfg.stt_timeout_seconds,
+            )
+            if cfg.stt_enabled
+            else None
+        )
+        matrix_bot = MatrixBot(
+            settings=cfg,
+            db=db,
+            dify_client=dify,
+            stt_client=stt,
+        )
         scheduler = TaskScheduler(
             settings=cfg,
             db=db,
@@ -77,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         container.db = db
         container.dify = dify
+        container.stt = stt
         container.matrix_bot = matrix_bot
         container.scheduler = scheduler
 
@@ -88,6 +110,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             scheduler.stop()
             await matrix_bot.stop()
+            if stt is not None:
+                await stt.close()
             await dify.close()
             db.close()
             logger.info("Application shutdown complete")
