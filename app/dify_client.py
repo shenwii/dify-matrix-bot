@@ -37,6 +37,45 @@ class DifyAPIError(RuntimeError):
         )
 
 
+_THINKING_BLOCK_RE = re.compile(
+    r"<(think|thinking|thought)\b[^>]*>.*?</\1>",
+    re.IGNORECASE | re.DOTALL,
+)
+_UNCLOSED_LEADING_THINK_RE = re.compile(
+    r"^\s*<(think|thinking|thought)\b[^>]*>.*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_THINKING_DETAILS_RE = re.compile(
+    r"<details\b[^>]*>\s*<summary\b[^>]*>[^<]*(?:think|thought|reasoning|思考|推論|推理)[^<]*</summary>.*?</details>",
+    re.IGNORECASE | re.DOTALL,
+)
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+
+
+def strip_thinking_content(text: str) -> str:
+    """Remove model reasoning/thinking blocks (e.g. <think>...</think>) from Dify output."""
+    if not text:
+        return ""
+
+    # Preserve code blocks/inline code so literal tag examples in answers stay intact.
+    placeholders: list[str] = []
+
+    def _mask_code(match: re.Match[str]) -> str:
+        placeholders.append(match.group(0))
+        return f"\x00CODE{len(placeholders) - 1}\x00"
+
+    masked = _FENCED_CODE_RE.sub(_mask_code, text)
+    cleaned = _THINKING_BLOCK_RE.sub("", masked)
+    cleaned = _THINKING_DETAILS_RE.sub("", cleaned)
+    cleaned = _UNCLOSED_LEADING_THINK_RE.sub("", cleaned)
+
+    for idx, original in enumerate(placeholders):
+        cleaned = cleaned.replace(f"\x00CODE{idx}\x00", original)
+
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
 @dataclass(frozen=True)
 class DifyChatResult:
     """Result returned by Dify chat-messages endpoint."""
@@ -90,7 +129,7 @@ class _SseAccumulator:
 
     def build(self) -> DifyChatResult:
         return DifyChatResult(
-            answer="".join(self.answer_parts).strip(),
+            answer=strip_thinking_content("".join(self.answer_parts)),
             conversation_id=self.conversation_id,
             message_id=self.message_id,
         )

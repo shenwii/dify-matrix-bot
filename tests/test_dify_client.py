@@ -13,6 +13,7 @@ from app.dify_client import (
     extract_localpart,
     parse_sse_lines,
     render_dify_inputs,
+    strip_thinking_content,
 )
 
 
@@ -29,6 +30,29 @@ class TestDifyClientParsing(unittest.TestCase):
         self.assertEqual(res.answer, "Hello world!")
         self.assertEqual(res.conversation_id, "conv-1")
         self.assertEqual(res.message_id, "msg-1")
+
+    def test_strip_thinking_content(self) -> None:
+        lines = [
+            'data: {"event": "agent_message", "conversation_id": "c1", "message_id": "m1", "answer": "<think>step 1\\nstep 2</think>\\n\\n"}',
+            'data: {"event": "agent_message", "conversation_id": "c1", "message_id": "m1", "answer": "Final answer."}',
+            'data: {"event": "agent_message", "conversation_id": "c1", "message_id": "m1", "answer": "<thinking>internal</thinking> Done!"}',
+            "data: [DONE]",
+        ]
+        res = parse_sse_lines(lines)
+        self.assertEqual(res.answer, "Final answer. Done!")
+
+        # Preserves <think> examples inside code blocks, strips real <details> thinking blocks
+        sample = (
+            "<details><summary>Thinking...</summary>hidden</details>\n\n"
+            "Use `<think>...</think>` in XML.\n"
+            "```xml\n<think>example</think>\n```"
+        )
+        self.assertEqual(
+            strip_thinking_content(sample),
+            "Use `<think>...</think>` in XML.\n```xml\n<think>example</think>\n```",
+        )
+        # Unclosed leading <think> block is stripped cleanly
+        self.assertEqual(strip_thinking_content("<think>truncated reasoning"), "")
 
     def test_parse_sse_error_event(self) -> None:
         lines = [
