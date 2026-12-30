@@ -11,6 +11,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Iterable, Sequence
+from urllib.parse import quote
 
 import httpx
 import markdown as md_lib
@@ -467,7 +468,36 @@ class MatrixBot:
             return
         logger.info("Invited to room %s by %s; joining...", room.room_id, event.sender)
         resp = await self._client.join(room.room_id)
+        if getattr(resp, "status_code", None) == "M_BAD_JSON":
+            logger.debug(
+                "nio join for %s returned M_BAD_JSON; retrying with explicit JSON body",
+                room.room_id,
+            )
+            resp = await self._join_room_http(room.room_id)
         logger.info("Join response for %s: %s", room.room_id, resp)
+
+    async def _join_room_http(self, room_id: str) -> str:
+        """Fallback room join sending an explicit `{}` JSON body for spec-strict homeservers."""
+        url = f"{self._settings.matrix_homeserver}/_matrix/client/v3/join/{quote(room_id, safe='')}"
+        try:
+            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as http:
+                resp = await http.post(
+                    url,
+                    headers={"Authorization": f"Bearer {self._client.access_token}"},
+                    json={},
+                )
+        except Exception as exc:
+            logger.warning("HTTP join fallback failed for %s: %s", room_id, exc)
+            return f"JoinError (HTTP fallback): {exc}"
+        if resp.status_code >= 400:
+            logger.warning(
+                "HTTP join fallback failed for %s (%s): %s",
+                room_id,
+                resp.status_code,
+                resp.text,
+            )
+            return f"JoinError (HTTP {resp.status_code}): {resp.text}"
+        return f"Joined {room_id} via HTTP fallback ({resp.status_code})"
 
     async def _on_message(self, room: MatrixRoom, event: RoomMessageText) -> None:
         if event.sender == self._client.user_id:

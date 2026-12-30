@@ -526,6 +526,92 @@ class TestMatrixBotHelpers(unittest.TestCase):
             asyncio.run(_run())
         db.close()
 
+    def test_on_invite_retries_http_on_bad_json(self) -> None:
+        db = Database(":memory:")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = Settings(
+                matrix_homeserver="https://matrix.example.org",
+                matrix_user_id="@bot:example.org",
+                matrix_access_token="tok",
+                matrix_password="",
+                matrix_device_id="DEV",
+                matrix_auto_join=True,
+                matrix_group_context_limit=10,
+                matrix_command_prefix="",
+                matrix_typing_interval_seconds=15,
+                matrix_typing_timeout_ms=30000,
+                dify_base_url="https://api.dify.ai/v1",
+                dify_api_key="key",
+                dify_timeout_seconds=60.0,
+                dify_scheduled_user="scheduler",
+                timezone="Asia/Shanghai",
+                database_path=":memory:",
+                host="0.0.0.0",
+                port=8000,
+                log_level="INFO",
+                mcp_auth_token="",
+                matrix_e2ee_enabled=False,
+                matrix_store_path=tmpdir,
+                matrix_trust_all_devices=True,
+            )
+            bot = MatrixBot(settings=settings, db=db, dify_client=object())  # type: ignore[arg-type]
+            bot._client.user_id = "@bot:example.org"
+            bot._client.access_token = "tok"
+
+            join_responses = [
+                types.SimpleNamespace(status_code="M_BAD_JSON", message="EOF"),
+                types.SimpleNamespace(room_id="!ok:example.org"),
+            ]
+
+            async def _fake_join(room_id: str):
+                return join_responses.pop(0)
+
+            bot._client.join = _fake_join  # type: ignore[method-assign]
+
+            http_posts: list[dict] = []
+
+            class _FakeHttpClient:
+                def __init__(self, *args, **kwargs) -> None:
+                    pass
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    return False
+
+                async def post(self, url: str, headers=None, json=None):
+                    http_posts.append({"url": url, "headers": headers, "json": json})
+                    return types.SimpleNamespace(status_code=200, text='{"room_id":"!r:example.org"}')
+
+            import app.matrix_bot as mb
+
+            orig_async_client = mb.httpx.AsyncClient
+            mb.httpx.AsyncClient = _FakeHttpClient  # type: ignore[misc]
+            try:
+                room = types.SimpleNamespace(room_id="!abc:example.org")
+                event = types.SimpleNamespace(
+                    state_key="@bot:example.org",
+                    membership="invite",
+                    sender="@alice:example.org",
+                )
+                asyncio.run(bot._on_invite(room, event))  # type: ignore[arg-type]
+                self.assertEqual(len(http_posts), 1)
+                self.assertEqual(
+                    http_posts[0]["url"],
+                    "https://matrix.example.org/_matrix/client/v3/join/%21abc%3Aexample.org",
+                )
+                self.assertEqual(http_posts[0]["headers"], {"Authorization": "Bearer tok"})
+                self.assertEqual(http_posts[0]["json"], {})
+
+                # Second invite succeeds via nio directly; HTTP fallback must not be called
+                room_ok = types.SimpleNamespace(room_id="!ok:example.org")
+                asyncio.run(bot._on_invite(room_ok, event))  # type: ignore[arg-type]
+                self.assertEqual(len(http_posts), 1)
+            finally:
+                mb.httpx.AsyncClient = orig_async_client  # type: ignore[misc]
+        db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
